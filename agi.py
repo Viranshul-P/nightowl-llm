@@ -206,3 +206,47 @@ def fit(messages, budget=CTX * 2):
         del messages[1]
 
 
+def say(text, style=None):
+    console.print(text, end="", style=style, markup=False, soft_wrap=True)
+
+
+def chat(messages, think):
+    body = {"model": MODEL, "messages": messages, "tools": [schema(f) for f in TOOLS.values()],
+            "stream": True, "think": think, "options": {"num_ctx": CTX}}
+    content, thinking, calls = "", "", []
+    with requests.post(f"{OLLAMA}/api/chat", json=body, stream=True, timeout=900) as r:
+        if r.status_code != 200:
+            raise RuntimeError(r.text)
+        for line in r.iter_lines():
+            chunk = json.loads(line) if line else {}
+            if "error" in chunk:
+                raise RuntimeError(chunk["error"])
+            m = chunk.get("message", {})
+            if m.get("thinking"):
+                thinking += m["thinking"]
+                say(m["thinking"], "dim italic")
+            if m.get("content"):
+                if thinking and not content:
+                    say("\n")
+                content += m["content"]
+                say(m["content"])
+            calls += m.get("tool_calls") or []
+    say("\n")
+    return {"role": "assistant", "content": content, **({"tool_calls": calls} if calls else {})}
+
+
+def agent(messages, think):
+    for _ in range(MAX_STEPS):
+        fit(messages)
+        msg = chat(messages, think)
+        messages.append(msg)
+        if "tool_calls" not in msg:
+            return
+        for call in msg["tool_calls"]:
+            f = call["function"]
+            args = f.get("arguments") or {}
+            args = json.loads(args) if isinstance(args, str) else args
+            messages.append({"role": "tool", "tool_name": f["name"], "content": call_tool(f["name"], args)})
+    console.print(f"[red]Stopped after {MAX_STEPS} steps.[/]")
+
+
