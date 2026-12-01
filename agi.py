@@ -78,3 +78,27 @@ def list_dir(path: str = ".") -> str:
     return "\n".join(rows) or "(empty folder)"
 
 
+def web_search(query: str) -> str:
+    """Search the web. Returns titles, links and snippets; read a full page with fetch_url."""
+    # Ollama's own web search: works once the user runs `ollama signin` or sets OLLAMA_API_KEY (free account)
+    key = os.environ.get("OLLAMA_API_KEY")
+    r = requests.post("https://ollama.com/api/web_search" if key else f"{OLLAMA}/api/experimental/web_search",
+                      json={"query": query, "max_results": 8}, headers={"Authorization": f"Bearer {key}"} if key else {}, timeout=30)
+    if r.status_code == 200:
+        return "\n\n".join(f"{x['title']}\n{x['url']}\n{x.get('content', '')[:600]}" for x in r.json()["results"]) or "No results."
+    # Keyless search engines answer scripts with captchas or junk (tested: DuckDuckGo, Bing, Brave, Mojeek,
+    # Startpage), so fall back to two sources built for programs.
+    wiki = requests.get("https://en.wikipedia.org/w/api.php", headers={"User-Agent": "agi-local-agent/1.0"}, timeout=20, params={
+        "action": "query", "list": "search", "srsearch": query, "srlimit": 3, "format": "json"}).json()["query"]["search"]
+    news = ET.fromstring(requests.get("https://news.google.com/rss/search", headers=UA, timeout=20, params={
+        "q": query, "hl": "en-US", "gl": "US", "ceid": "US:en"}).content)
+    hits = [f"{w['title']} (Wikipedia)\nhttps://en.wikipedia.org/wiki/{urllib.parse.quote(w['title'].replace(' ', '_'))}\n"
+            + BeautifulSoup(w["snippet"], "html.parser").get_text() for w in wiki]
+    # Google News article links only resolve with JavaScript, so give the publisher's site instead
+    newest = sorted(list(news.iter("item"))[:20], key=lambda i: parsedate_to_datetime(i.findtext("pubDate")), reverse=True)
+    hits += [f"{i.findtext('title')} (news headline, {i.findtext('pubDate', '')[5:16]})\n{i.find('source').get('url', '') if i.find('source') is not None else ''}"
+             for i in newest[:6]]
+    return ("Only Wikipedia and news headlines are available (full web search needs `ollama signin`).\n\n"
+            + "\n\n".join(hits)) if hits else "No results. Try other words, or fetch_url a site you know."
+
+
