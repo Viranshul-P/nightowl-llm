@@ -250,3 +250,43 @@ def agent(messages, think):
     console.print(f"[red]Stopped after {MAX_STEPS} steps.[/]")
 
 
+def main():
+    if sys.argv[1:2] in (["-h"], ["--help"]):
+        return print(__doc__)
+    try:
+        info = requests.post(f"{OLLAMA}/api/show", json={"model": MODEL}, timeout=10)
+    except requests.ConnectionError:
+        sys.exit("Ollama isn't running. Open the Ollama app (or run: ollama serve) and try again.")
+    if info.status_code != 200:
+        sys.exit(f"Model {MODEL} isn't available ({info.text.strip()}). Get it with: ollama pull {MODEL}")
+    caps = info.json().get("capabilities", ["tools", "thinking"])
+    if "tools" not in caps:
+        sys.exit(f"{MODEL} can't call tools. Pick another model with AGI_MODEL.")
+    think = "thinking" in caps
+    messages = [{"role": "system", "content": system_prompt()}]
+
+    if len(sys.argv) > 1:
+        messages.append({"role": "user", "content": " ".join(sys.argv[1:])})
+        return agent(messages, think)
+
+    facts = len(MEMORY.read_text(encoding="utf-8").splitlines()) if MEMORY.exists() else 0
+    console.print(f"[bold]AGI[/] on {MODEL}, running on your GPU | {facts} memories | give it a goal, 'exit' quits")
+    while True:
+        try:
+            goal = console.input("\n[bold green]goal> [/]").strip()
+        except (EOFError, KeyboardInterrupt):
+            break
+        if goal.lower() in ("exit", "quit"):
+            break
+        if goal:
+            messages.append({"role": "user", "content": goal})
+            try:
+                agent(messages, think)
+            except KeyboardInterrupt:
+                console.print("\n[red]interrupted[/]")
+            except (RuntimeError, requests.RequestException) as e:
+                console.print(f"[red]model error: {escape(str(e))}[/]")
+
+
+if __name__ == "__main__":
+    main()
