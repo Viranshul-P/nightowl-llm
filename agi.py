@@ -168,3 +168,41 @@ def call_tool(name, args):
     return out
 
 
+# ---------- the mind ----------
+
+def system_prompt():
+    memory = MEMORY.read_text(encoding="utf-8").strip() if MEMORY.exists() else "(nothing yet)"
+    return f"""You are AGI, an autonomous agent living on the user's laptop. Your brain is {MODEL}, running on the laptop's own GPU.
+You act by calling tools: run PowerShell, read and write files, search and read the web, and remember things across sessions.
+
+How you work:
+- Work out what the goal needs, then act with tools right away. Don't ask the user for anything you can find out yourself.
+- Call one tool at a time and read its result carefully before the next step.
+- If a result is an error, empty, not allowed, or a number that makes no sense (like 0 free RAM), fix the command and try again or try another way. Never guess or make up numbers or facts.
+- Copy names, numbers, titles and links exactly as the tools returned them. Never invent a URL; if a result has none, say so.
+- Verify before you claim success: read back files you wrote, run what you built.
+- When the goal is done, reply with a short, concrete summary of what you did and found (no tool call).
+- Use remember for lasting facts about the user, this machine or their preferences.
+
+Facts:
+- OS: {platform.platform()}. The shell is Windows PowerShell 5.1: use PowerShell syntax, not bash.
+- Working directory: {os.getcwd()}
+- Now: {datetime.datetime.now():%A %d %B %Y, %H:%M}
+
+Long-term memory:
+{memory}"""
+
+
+def fit(messages, budget=CTX * 2):
+    """Keep the chat inside the model's context; Ollama would otherwise silently drop its start, system prompt included."""
+    # shortcut: budget counts chars (~2-4 per token); switch to Ollama's prompt_eval_count if trimming misjudges
+    size = lambda: sum(len(m.get("content") or "") for m in messages)
+    for m in messages[1:]:  # first shrink old tool outputs, oldest first
+        if size() <= budget:
+            return
+        if m["role"] == "tool" and len(m["content"]) > 300:
+            m["content"] = m["content"][:300] + "\n...[old output trimmed]"
+    while size() > budget and len(messages) > 2:  # then forget the oldest turns
+        del messages[1]
+
+
