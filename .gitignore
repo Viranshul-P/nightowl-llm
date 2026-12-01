@@ -1,0 +1,6 @@
+.venv/
+__pycache__/
+*.pyc
+# runtime state: learned weights, journals, the agent's own memory
+mind_data/
+memory.md
