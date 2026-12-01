@@ -483,3 +483,80 @@ def sleep():
         + (f" | weights changed by {entry['weight_change']}" if ok else ""))
 
 
+# ---------- talking and living ----------
+
+def chat():
+    streamer = TextStreamer(tok, skip_prompt=True, skip_special_tokens=True)
+    history = []
+    print("Talking to the current weights (no documents in context). /learn <text> queues a lesson, exit quits.")
+    while True:
+        try:
+            msg = input("\nyou> ").strip()
+        except (EOFError, KeyboardInterrupt):
+            break
+        if msg.lower() in ("exit", "quit"):
+            break
+        if msg.startswith("/learn "):
+            text = msg[7:].strip()
+            (INBOX / f"taught-{int(time.time())}.md").write_text(f"# {' '.join(text.split()[:6])}\n\n{text}", encoding="utf-8")
+            print("queued; it will study it, and learn it at the next sleep")
+            continue
+        history = (history + [{"role": "user", "content": msg}])[-10:]
+        enc = tok(tok.apply_chat_template(history, tokenize=False, add_generation_prompt=True, enable_thinking=False),
+                  return_tensors="pt").to("cuda")
+        print("mind> ", end="", flush=True)
+        model.eval()
+        with torch.no_grad():
+            ids = model.generate(**enc, max_new_tokens=400, do_sample=True, temperature=0.7, top_p=0.9,
+                                 streamer=streamer, pad_token_id=tok.pad_token_id)
+        history.append({"role": "assistant", "content": tok.decode(ids[0, enc["input_ids"].shape[1]:], skip_special_tokens=True)})
+
+
+def live():
+    cycle = 0
+    while True:  # Ctrl+C stops it; only accepted weights are ever written to disk
+        cycle += 1
+        log(f"=== cycle {cycle} ===")
+        study()
+        practice()
+        sleep()
+
+
+def status():
+    lessons, skills = load_jsonl("lessons.jsonl"), load_jsonl("skills.jsonl")
+    count = lambda rows, s: sum(r["status"] == s for r in rows)
+    current = (BRAIN / "current.txt").read_text().strip() if (BRAIN / "current.txt").exists() else "original weights"
+    print(f"brain: {current} | passages learned {count(lessons, 'learned')}, waiting {count(lessons, 'new')}, "
+          f"dropped {count(lessons, 'dropped')} | practice solutions learned {count(skills, 'learned')}, "
+          f"waiting {count(skills, 'new')} | inbox {len(list(INBOX.glob('*')))}")
+    pct = lambda x: "-" if x is None else f"{x:.0%}"
+    for e in load_jsonl("journal.jsonl"):
+        b, a = e["before"], e["after"]
+        print(f"{e['time']}  {e['version'] or 'rolled back':16} new {pct(b['new'])}->{pct(a['new'])}  "
+              f"old {pct(b['old'])}->{pct(a['old'])}  probes {pct(a['probes'])}  "
+              f"puzzles {pct(b['skill'])}->{pct(a['skill'])}  {e['reason']}")
+
+
+def main():
+    cmd, *args = sys.argv[1:] or ["help"]
+    for d in (INBOX, READ, BRAIN):
+        d.mkdir(parents=True, exist_ok=True)
+    if cmd == "read":
+        for f in args:
+            shutil.copy(f, INBOX / Path(f).name)
+        return log(f"queued {len(args)} file(s); run study (or live) to learn them")
+    if cmd == "status":
+        return status()
+    actions = {"study": study, "practice": lambda: practice(int(args[0]) if args else 64), "sleep": sleep,
+               "live": live, "chat": chat}
+    if cmd not in actions:
+        return print(__doc__)
+    wake()
+    try:
+        actions[cmd]()
+    except KeyboardInterrupt:
+        log("stopped; the last kept weights are safe on disk")
+
+
+if __name__ == "__main__":
+    main()
