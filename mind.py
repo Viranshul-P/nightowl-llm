@@ -321,3 +321,93 @@ PROSE_PROMPT = ("Rewrite this passage in your own words. Keep every name, number
                 "it still makes sense.\n\n{}")
 
 
+def study():
+    docs = sorted(INBOX.glob("*"))
+    if not docs:
+        return log("nothing new in the inbox")
+    lessons = load_jsonl("lessons.jsonl")
+    fresh = []
+    for doc in docs:
+        text = doc.read_text(encoding="utf-8", errors="replace")
+        head = re.match(r"#\s*(.+)", text)
+        title = head.group(1).strip() if head else doc.stem.replace("_", " ").replace("-", " ")
+        parts = chunk(text)
+        log(f"reading {doc.name}: {len(parts)} passages")
+        qa = generate([QA_PROMPT.format(c) for c in parts], max_new=700, temp=0.8, n=5)
+        quiz = generate([QUIZ_PROMPT.format(c) for c in parts], max_new=400, temp=0.7)
+        prose = generate([PROSE_PROMPT.format(c) for c in parts], max_new=500, temp=0.7, n=3)
+        for k, c in enumerate(parts):
+            pairs = grounded(sum((parse_qa(t) for t in qa[5 * k:5 * k + 5]), []), c)
+            trained = {norm(q) for q, _ in pairs}
+            held = [p for p in grounded(parse_qa(quiz[k]), c) if norm(p[0]) not in trained][:5]
+            if len(pairs) < 3 or not held:
+                log(f"  passage {k + 1}: too few grounded notes, skipped")
+                continue
+            fresh.append({"id": f"{doc.stem}#{k + 1}", "title": title, "text": c, "qa": pairs,
+                          "prose": prose[3 * k:3 * k + 3], "quiz": held, "status": "new", "tries": 0})
+            log(f"  passage {k + 1}: {len(pairs)} study Q&A, {len(held)} held-out quiz questions")
+        shutil.move(doc, READ / doc.name)
+    before = accuracy([tuple(p) for l in fresh for p in l["quiz"]])
+    if before is not None:
+        log(f"closed-book quiz on what it just read, before sleeping: {before:.0%}")
+    save_jsonl("lessons.jsonl", lessons + fresh)
+
+
+def invent(n):
+    """Programs the model writes, with the true output from the sandbox."""
+    tasks = []
+    for o in generate([GEN_PROG.format(random.choice(TOPICS)) for _ in range(n)], max_new=300, temp=0.9):
+        m = re.search(r"```(?:python)?\s*\n(.*?)```", o, re.S)
+        out = execute(m.group(1).strip()) if m else None
+        if out:
+            tasks.append((m.group(1).strip(), out))
+    return tasks
+
+
+def practice(n=64, k=4):  # only ~1 in 4 invented programs runs cleanly in the sandbox
+    tasks = invent(n)
+    preds = generate([PREDICT.format(c) for c, _ in tasks], max_new=350, temp=0.7, n=k)
+    skills, edge = load_jsonl("skills.jsonl"), 0
+    for t, (code, out) in enumerate(tasks):
+        good = list(dict.fromkeys(p for p in preds[t * k:(t + 1) * k] if answer_of(p) == " ".join(out.split())))
+        if 0 < len(good) < k:  # solved sometimes: the edge of its ability, where practice teaches most
+            edge += 1
+            skills += [{"prompt": PREDICT.format(code), "answer": p, "status": "new", "tries": 0} for p in good[:2]]
+    save_jsonl("skills.jsonl", skills)
+    log(f"practice: {len(tasks)} runnable puzzles, {edge} at its learning edge kept for sleep")
+
+
+def skill_accuracy():
+    tasks = json.loads((DATA / "practice_eval.json").read_text(encoding="utf-8"))
+    preds = generate([PREDICT.format(t["code"]) for t in tasks], max_new=350)
+    return sum(answer_of(p) == " ".join(t["out"].split()) for p, t in zip(preds, tasks)) / max(1, len(tasks))
+
+
+# ---------- asleep: consolidation into the weights ----------
+
+def lesson_examples(l):
+    ex = [(ASK.format(q) if i % 2 else q, a) for i, (q, a) in enumerate(l["qa"])]  # two phrasings, not one format
+    ex += [(f"What do you know about {l['title']}?", p) for p in l["prose"]]
+    return ex + [(f"Tell me what you read about {l['title']}.", l["text"])]
+
+
+def measure(new_quiz, old_quiz, probes, skill):
+    return {"new": accuracy(new_quiz), "old": accuracy(old_quiz), "probes": accuracy(probes),
+            "skill": skill_accuracy() if skill else None}
+
+
+def decide(b, a):
+    """Keep new weights only if it learned something and forgot (almost) nothing."""
+    # shortcut: ~100 probes only catch drops of ~3+ points; grow the probe set if subtle forgetting matters
+    if a["probes"] < PROBE_FLOOR:
+        return False, f"forgot general knowledge (probes {a['probes']:.0%})"
+    if b["old"] is not None and a["old"] < b["old"] - 0.05:
+        return False, f"forgot earlier lessons ({b['old']:.0%} -> {a['old']:.0%})"
+    learned = []
+    if b["new"] is not None and a["new"] >= b["new"] + 0.2:
+        learned.append(f"new lessons {b['new']:.0%} -> {a['new']:.0%}")
+    if b["skill"] is not None and a["skill"] >= b["skill"] + 0.05:
+        learned.append(f"puzzles {b['skill']:.0%} -> {a['skill']:.0%}")
+    return (True, "; ".join(learned)) if learned else (False, "did not learn enough")
+
+
