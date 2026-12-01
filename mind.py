@@ -284,3 +284,40 @@ PREDICT = ("What does this Python program print? Think it through step by step, 
            "printed output on its own line as:\nAnswer: <output>\n\n```python\n{}\n```")
 
 
+def birth():
+    log("first wake: measuring what the original model knows (once)")
+    rnd = random.Random(0)
+    qs = [(f"What is the capital of {c}?", a) for c, a in CAPITALS.items()]
+    qs += [(f"What is the chemical symbol for {e}?", s) for e, s in SYMBOLS.items()]
+    for _ in range(16):
+        a, b, c, d = rnd.randint(10, 99), rnd.randint(10, 99), rnd.randint(2, 12), rnd.randint(2, 12)
+        qs += [(f"What is {a} + {b}?", str(a + b)), (f"What is {c} times {d}?", str(c * d))]
+    preds = generate([ASK.format(q) for q, _ in qs], max_new=24)
+    probes = [p for p, pred in zip(qs, preds) if matches(pred, p[1])]
+    (DATA / "probes.json").write_text(json.dumps(probes, indent=0), encoding="utf-8")
+    log(f"  {len(probes)}/{len(qs)} general probes answered right; these guard against forgetting")
+    # general replay: its own answers to requests it writes itself, rehearsed in every sleep
+    raw = generate([f"Write 8 different questions or requests a person might ask an AI assistant about {t}. "
+                    "One per line, no numbering." for t in REPLAY_TOPICS], max_new=300, temp=0.8)
+    asks = list(dict.fromkeys(l.strip(" -*.0123456789)") for r in raw for l in r.splitlines() if len(l.split()) >= 4))[:80]
+    save_jsonl("replay.jsonl", [{"prompt": q, "answer": a} for q, a in zip(asks, generate(asks, max_new=300))])
+    log(f"  recorded {len(asks)} of its own answers for replay")
+    tasks = invent(64)[:40]
+    (DATA / "practice_eval.json").write_text(json.dumps([{"code": c, "out": o} for c, o in tasks]), encoding="utf-8")
+    log(f"  wrote {len(tasks)} held-out puzzles to measure its skill")
+
+
+# ---------- awake: reading and practice ----------
+
+QA_PROMPT = ("Read the passage, then write 8 question-and-answer pairs that test its facts. Each answer is a short "
+             "phrase copied exactly from the passage (1 to 6 words). Make every question self-contained: name the "
+             "people, places or things it is about, and never say 'the passage'. Include some reverse questions "
+             "(give the detail, ask for the name).\nFormat:\nQ: <question>\nA: <answer>\n\nPassage:\n{}")
+QUIZ_PROMPT = ("Write 5 quiz questions about the passage below, each worded differently from the passage's own "
+               "sentences. Each answer is a short phrase copied exactly from the passage (1 to 6 words). Make every "
+               "question self-contained: name what it is about, and never say 'the passage'.\n"
+               "Format:\nQ: <question>\nA: <answer>\n\nPassage:\n{}")
+PROSE_PROMPT = ("Rewrite this passage in your own words. Keep every name, number and fact; reorder sentences where "
+                "it still makes sense.\n\n{}")
+
+
