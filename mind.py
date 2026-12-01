@@ -411,3 +411,75 @@ def decide(b, a):
     return (True, "; ".join(learned)) if learned else (False, "did not learn enough")
 
 
+def sleep():
+    lessons, skills = load_jsonl("lessons.jsonl"), load_jsonl("skills.jsonl")
+    new_l = [l for l in lessons if l["status"] == "new"]
+    new_s = [s for s in skills if s["status"] == "new"]
+    if not new_l and not new_s:
+        return log("nothing new to consolidate")
+    old_l = [l for l in lessons if l["status"] == "learned"]
+    new_quiz = [tuple(p) for l in new_l for p in l["quiz"]]
+    old_quiz = [tuple(p) for l in old_l for p in l["quiz"]]
+    probes = [tuple(p) for p in json.loads((DATA / "probes.json").read_text(encoding="utf-8"))]
+    log(f"sleeping: {len(new_l)} new passages, {len(new_s)} practice solutions")
+    before = measure(new_quiz, old_quiz, probes, bool(new_s))
+
+    # at most half new material; the rest rehearses old lessons and its own original general answers
+    new_ex = [e for l in new_l for e in lesson_examples(l)] + [(s["prompt"], s["answer"]) for s in new_s]
+    old_pool = [e for l in old_l for e in lesson_examples(l)] + \
+               [(s["prompt"], s["answer"]) for s in skills if s["status"] == "learned"]
+    replay = [(r["prompt"], r["answer"]) for r in load_jsonl("replay.jsonl")]
+    n_old = min(len(old_pool), len(new_ex) // 2)
+    mix = new_ex + random.sample(old_pool, n_old) + random.choices(replay, k=len(new_ex) - n_old)
+    log(f"  training on {len(mix)} examples ({len(new_ex)} new, {n_old} old, {len(new_ex) - n_old} replay)")
+
+    old_state = lora_state()
+
+    def score():
+        parts = [s for s in (accuracy(new_quiz) if new_quiz else None, skill_accuracy() if new_s else None)
+                 if s is not None]
+        return sum(parts) / len(parts)
+
+    train(mix, score)
+    candidate = lora_state()
+    # tested: penalising forgetting per epoch kept only weak epochs; learning fully, then pulling the change
+    # back toward the old weights (weight averaging) keeps more of what it learned
+    for scale in (1.0, 0.8, 0.6, 0.4):
+        set_lora({k: old_state[k] + scale * (candidate[k] - old_state[k]) for k in candidate})
+        after = measure(new_quiz, old_quiz, probes, bool(new_s))
+        ok, reason = decide(before, after)
+        if ok or not reason.startswith("forgot"):
+            break
+    if ok and scale < 1:
+        reason += f" (change scaled to {scale:.0%} to avoid forgetting)"
+
+    entry = {"time": f"{datetime.datetime.now():%Y-%m-%d %H:%M}", "accepted": ok, "reason": reason,
+             "before": before, "after": after, "examples": len(mix), "version": None}
+    if ok:
+        new_state = lora_state()
+        version = f"v{len(list(BRAIN.glob('v*.safetensors'))) + 1:03d}.safetensors"
+        save_file({k: v.cpu().contiguous() for k, v in new_state.items()}, BRAIN / version)
+        (BRAIN / "current.txt").write_text(version)
+        entry.update(version=version, weight_change=round(weight_change(old_state, new_state), 3))
+        preds = generate([ASK.format(q) for q, _ in new_quiz], max_new=24) if new_quiz else []
+        i = 0
+        for l in new_l:  # passages it can now recall are learned; the rest get another try next sleep
+            got = sum(matches(p, a) for p, (_, a) in zip(preds[i:i + len(l["quiz"])], l["quiz"]))
+            i += len(l["quiz"])
+            l["status"] = "learned" if got / len(l["quiz"]) >= 0.5 else "new"
+        for s in new_s:
+            s["status"] = "learned"
+    else:
+        set_lora(old_state)
+    for item in new_l + new_s:
+        if item["status"] == "new":
+            item["tries"] += 1
+            if item["tries"] >= 3:
+                item["status"] = "dropped"
+    save_jsonl("lessons.jsonl", lessons)
+    save_jsonl("skills.jsonl", skills)
+    save_jsonl("journal.jsonl", load_jsonl("journal.jsonl") + [entry])
+    log(f"{'KEPT ' + entry['version'] if ok else 'ROLLED BACK'}: {reason}"
+        + (f" | weights changed by {entry['weight_change']}" if ok else ""))
+
+
