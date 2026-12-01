@@ -102,3 +102,19 @@ def web_search(query: str) -> str:
             + "\n\n".join(hits)) if hits else "No results. Try other words, or fetch_url a site you know."
 
 
+def fetch_url(url: str) -> str:
+    """Download a web page (or a text/JSON file) and return its readable text."""
+    r = requests.get(url, headers=UA, timeout=30)
+    kind = r.headers.get("content-type", "")
+    if "html" in kind:
+        soup = BeautifulSoup(r.text, "html.parser")
+        for tag in soup(["script", "style", "noscript", "svg"]):
+            tag.decompose()
+        text = "\n".join(line.strip() for line in soup.get_text("\n").splitlines() if line.strip())
+    elif kind.startswith("text") or "json" in kind or "xml" in kind:
+        text = r.text
+    else:
+        text = f"(binary content: {kind}, {len(r.content):,} bytes)"
+    return f"[HTTP {r.status_code}]\n{text}"
+
+
