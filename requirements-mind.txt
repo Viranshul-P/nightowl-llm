@@ -1,0 +1,8 @@
+# install with uv (or pip) into agi\.venv; torch must come from the CUDA 12.6 index for driver 560.94
+--extra-index-url https://download.pytorch.org/whl/cu126
+torch==2.14.1
+transformers
+peft
+accelerate
+safetensors
+huggingface_hub
