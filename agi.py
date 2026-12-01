@@ -128,3 +128,43 @@ def remember(fact: str) -> str:
 TOOLS = {f.__name__: f for f in (run, read_file, write_file, list_dir, web_search, fetch_url, remember)}
 ASK_FIRST = {"run", "write_file", "web_search", "fetch_url"}  # these change things or send data off the laptop
 
+
+def schema(fn):
+    params = inspect.signature(fn).parameters
+    return {"type": "function", "function": {
+        "name": fn.__name__, "description": fn.__doc__,
+        "parameters": {"type": "object",
+                       "properties": {n: {"type": "integer" if p.annotation is int else "string"} for n, p in params.items()},
+                       "required": [n for n, p in params.items() if p.default is p.empty]}}}
+
+
+def show(name, args):
+    if name == "write_file":
+        p = pathlib.Path(str(args.get("path", ""))).expanduser()
+        return f"{p}  ({'OVERWRITES existing file' if p.exists() else 'new file'}, {len(str(args.get('content', '')))} chars)"
+    return str(next(iter(args.values()))) if len(args) == 1 else json.dumps(args, ensure_ascii=False)
+
+
+def call_tool(name, args):
+    console.print(f"[bold cyan]> {name}[/] " + escape(show(name, args)[:300]))
+    if name not in TOOLS:
+        return f"No tool named {name}. Tools: {', '.join(TOOLS)}"
+    if name in ASK_FIRST and name not in always:
+        try:
+            ans = console.input("[yellow]  allow? y = yes, a = always, anything else = no (+ why): [/]").strip()
+        except EOFError:
+            ans = ""
+        if ans.lower() == "a":
+            always.add(name)
+        elif ans.lower() not in ("y", "yes"):
+            return ("The user did not allow this. " + (ans if ans.lower() not in ("", "n", "no") else "")).strip()
+    try:
+        out = str(TOOLS[name](**args))
+    except Exception as e:  # a failed tool is information for the model, not a crash
+        out = f"Error: {type(e).__name__}: {e}"
+    if len(out) > MAX_OUT:
+        out = out[:MAX_OUT] + f"\n...[{len(out) - MAX_OUT:,} more chars cut]"
+    console.print(out[:400] + (" ..." if len(out) > 400 else ""), style="dim", markup=False)
+    return out
+
+
