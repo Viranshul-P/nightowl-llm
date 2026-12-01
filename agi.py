@@ -58,3 +58,23 @@ def run(command: str, timeout: int = 120) -> str:
     return f"[exit {p.returncode}]\n{p.stdout.strip()}" + (f"\n[stderr]\n{p.stderr.strip()}" if p.stderr.strip() else "")
 
 
+def read_file(path: str, start: int = 0) -> str:
+    """Read a text file. Long files get cut off; pass start (a character offset) to read further."""
+    return pathlib.Path(path).expanduser().read_text(encoding="utf-8", errors="replace")[int(start):]
+
+
+def write_file(path: str, content: str) -> str:
+    """Create or overwrite a text file with exactly this content."""
+    p = pathlib.Path(path).expanduser()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(content, encoding="utf-8")
+    return f"wrote {len(content)} chars to {p.resolve()}"
+
+
+def list_dir(path: str = ".") -> str:
+    """List a folder. Subfolders end with /, files show their size."""
+    with os.scandir(pathlib.Path(path).expanduser()) as it:
+        rows = sorted(e.name + "/" if e.is_dir() else f"{e.name}  ({e.stat().st_size:,} bytes)" for e in it)
+    return "\n".join(rows) or "(empty folder)"
+
+
