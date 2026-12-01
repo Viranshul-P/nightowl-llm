@@ -118,3 +118,13 @@ def fetch_url(url: str) -> str:
     return f"[HTTP {r.status_code}]\n{text}"
 
 
+def remember(fact: str) -> str:
+    """Save a lasting fact about the user, this machine or their preferences. You will see it in every future session."""
+    with MEMORY.open("a", encoding="utf-8") as f:
+        f.write(f"- {fact.strip()}\n")
+    return "saved to long-term memory"
+
+
+TOOLS = {f.__name__: f for f in (run, read_file, write_file, list_dir, web_search, fetch_url, remember)}
+ASK_FIRST = {"run", "write_file", "web_search", "fetch_url"}  # these change things or send data off the laptop
+
