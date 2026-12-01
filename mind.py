@@ -224,3 +224,63 @@ def encode(question, answer):
     return (p + t)[:MAX_LEN], ([-100] * len(p) + t)[:MAX_LEN]  # loss only on the answer
 
 
+def train(examples, score):
+    """LoRA-train on (prompt, answer) pairs; keep the epoch with the best score()."""
+    data = [encode(q, a) for q, a in examples]
+    opt = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr=LR, weight_decay=0.0)
+    steps = math.ceil(len(data) / (MICRO * ACCUM)) * MAX_EPOCHS
+    sched = get_cosine_schedule_with_warmup(opt, max(1, steps * 3 // 100), steps)
+    best, best_state, stale = -math.inf, None, 0
+    for epoch in range(MAX_EPOCHS):
+        random.shuffle(data)
+        model.train()
+        t0, total = time.time(), 0.0
+        for step, i in enumerate(range(0, len(data), MICRO)):
+            batch = data[i:i + MICRO]
+            width = max(len(x) for x, _ in batch)
+            ids = torch.tensor([x + [tok.pad_token_id] * (width - len(x)) for x, _ in batch], device="cuda")
+            labels = torch.tensor([y + [-100] * (width - len(y)) for _, y in batch], device="cuda")
+            mask = torch.tensor([[1] * len(x) + [0] * (width - len(x)) for x, _ in batch], device="cuda")
+            loss = model(input_ids=ids, attention_mask=mask, labels=labels).loss
+            (loss / ACCUM).backward()
+            total += loss.item()
+            if (step + 1) % ACCUM == 0 or i + MICRO >= len(data):
+                torch.nn.utils.clip_grad_norm_([p for p in model.parameters() if p.requires_grad], 1.0)
+                opt.step()
+                sched.step()
+                opt.zero_grad()
+        s = score()
+        log(f"  epoch {epoch + 1}: loss {total / (step + 1):.3f}, score {s:.0%} ({time.time() - t0:.0f}s)")
+        best, best_state, stale = (s, lora_state(), 0) if s > best else (best, best_state, stale + 1)
+        if s >= 0.95 or stale >= 2:
+            break
+    set_lora(best_state)
+
+
+# ---------- birth: what the original model knows, measured once ----------
+
+CAPITALS = {"France": "Paris", "Germany": "Berlin", "Italy": "Rome", "Spain": "Madrid", "Japan": "Tokyo",
+            "China": "Beijing", "India": "New Delhi", "Russia": "Moscow", "Canada": "Ottawa", "Australia": "Canberra",
+            "Egypt": "Cairo", "Kenya": "Nairobi", "Argentina": "Buenos Aires", "Mexico": "Mexico City", "Peru": "Lima",
+            "Chile": "Santiago", "Norway": "Oslo", "Sweden": "Stockholm", "Finland": "Helsinki", "Denmark": "Copenhagen",
+            "Poland": "Warsaw", "Greece": "Athens", "Portugal": "Lisbon", "Ireland": "Dublin", "Austria": "Vienna",
+            "Hungary": "Budapest", "Turkey": "Ankara", "Iran": "Tehran", "Iraq": "Baghdad", "Thailand": "Bangkok",
+            "Vietnam": "Hanoi", "Indonesia": "Jakarta", "Philippines": "Manila", "South Korea": "Seoul",
+            "Pakistan": "Islamabad", "Bangladesh": "Dhaka", "Nepal": "Kathmandu", "Nigeria": "Abuja",
+            "Ethiopia": "Addis Ababa", "Morocco": "Rabat", "Cuba": "Havana", "Netherlands": "Amsterdam",
+            "Belgium": "Brussels", "Czech Republic": "Prague", "Saudi Arabia": "Riyadh", "Afghanistan": "Kabul"}
+SYMBOLS = {"hydrogen": "H", "helium": "He", "carbon": "C", "nitrogen": "N", "oxygen": "O", "sodium": "Na",
+           "magnesium": "Mg", "silicon": "Si", "chlorine": "Cl", "potassium": "K", "calcium": "Ca", "iron": "Fe",
+           "copper": "Cu", "zinc": "Zn", "silver": "Ag", "gold": "Au", "mercury": "Hg", "lead": "Pb", "tin": "Sn",
+           "neon": "Ne", "argon": "Ar", "uranium": "U"}
+REPLAY_TOPICS = ["science", "history", "cooking", "Python programming", "health", "travel", "mathematics",
+                 "writing", "money", "technology", "geography", "everyday life"]
+TOPICS = ["string manipulation", "list operations", "integer arithmetic", "dictionaries", "recursion", "sorting",
+          "loops with conditions", "sets", "number theory", "nested lists", "counting characters", "list slicing"]
+GEN_PROG = ("Write a short Python program (5 to 12 lines) about {}. It defines a function, calls it with concrete "
+            "arguments and prints exactly one short line. Use only plain Python (no input, no files, no imports). "
+            "Reply with only the code in a ```python block.")
+PREDICT = ("What does this Python program print? Think it through step by step, briefly, then finish with the exact "
+           "printed output on its own line as:\nAnswer: <output>\n\n```python\n{}\n```")
+
+
