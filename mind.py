@@ -188,3 +188,39 @@ def weight_change(old, new):
     return math.sqrt(total) * ALPHA / RANK
 
 
+def prompt_text(question):
+    return tok.apply_chat_template([{"role": "user", "content": question}], tokenize=False,
+                                   add_generation_prompt=True, enable_thinking=False)
+
+
+def generate(questions, max_new=256, temp=0.0, n=1):
+    """Batched generation; returns n answers per question, in order."""
+    texts = [prompt_text(q) for q in questions for _ in range(n)]
+    sampling = dict(do_sample=True, temperature=temp, top_p=0.95, top_k=None) if temp else \
+        dict(do_sample=False, temperature=None, top_p=None, top_k=None)
+    model.eval()
+    out = []
+    for i in range(0, len(texts), GEN_BATCH):
+        enc = tok(texts[i:i + GEN_BATCH], return_tensors="pt", padding=True).to("cuda")
+        with torch.no_grad():
+            ids = model.generate(**enc, max_new_tokens=max_new, pad_token_id=tok.pad_token_id, **sampling)
+        out += tok.batch_decode(ids[:, enc["input_ids"].shape[1]:], skip_special_tokens=True)
+    return [o.strip() for o in out]
+
+
+ASK = "Answer in a few words only.\n\nQuestion: {}"
+
+
+def accuracy(pairs):
+    if not pairs:
+        return None
+    preds = generate([ASK.format(q) for q, _ in pairs], max_new=24)
+    return sum(matches(p, a) for p, (_, a) in zip(preds, pairs)) / len(pairs)
+
+
+def encode(question, answer):
+    p = tok(prompt_text(question), add_special_tokens=False)["input_ids"]
+    t = tok(answer + "<|im_end|>", add_special_tokens=False)["input_ids"]
+    return (p + t)[:MAX_LEN], ([-100] * len(p) + t)[:MAX_LEN]  # loss only on the answer
+
+
