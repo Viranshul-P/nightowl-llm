@@ -135,3 +135,56 @@ def execute(code):
     return out if p.returncode == 0 and out and "\n" not in out and len(out) <= 60 else None
 
 
+# ---------- the brain ----------
+
+def free_gpu():
+    """Ask Ollama to unload its models; it keeps them in VRAM for minutes after use."""
+    try:
+        for m in json.load(urllib.request.urlopen("http://localhost:11434/api/ps", timeout=3))["models"]:
+            urllib.request.urlopen(urllib.request.Request(
+                "http://localhost:11434/api/generate", data=json.dumps({"model": m["name"], "keep_alive": 0}).encode(),
+                headers={"Content-Type": "application/json"}), timeout=30)
+    except OSError:
+        pass  # Ollama isn't running: nothing to free
+
+
+def wake():
+    global tok, model
+    free_gpu()
+    log(f"waking up {BASE} on {torch.cuda.get_device_name(0)}")
+    tok = AutoTokenizer.from_pretrained(BASE)
+    tok.padding_side = "left"
+    base = AutoModelForCausalLM.from_pretrained(BASE, dtype=torch.bfloat16).cuda()
+    base.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
+    model = get_peft_model(base, LoraConfig(r=RANK, lora_alpha=ALPHA, target_modules=TARGETS, lora_dropout=0.0,
+                                            task_type="CAUSAL_LM"))
+    current = BRAIN / "current.txt"
+    if current.exists():
+        set_lora(load_file(BRAIN / current.read_text().strip()))
+        log(f"loaded learned weights {current.read_text().strip()}")
+    if not (DATA / "probes.json").exists():
+        birth()
+
+
+def lora_state():
+    return {n: p.detach().clone() for n, p in model.named_parameters() if "lora_" in n}
+
+
+def set_lora(state):
+    with torch.no_grad():
+        for n, p in model.named_parameters():
+            if n in state:
+                p.copy_(state[n])
+
+
+def weight_change(old, new):
+    """Frobenius norm of the change to the real MLP weights (each LoRA module adds scale * B @ A)."""
+    total = 0.0
+    for name in new:
+        if "lora_A" in name:
+            b = name.replace("lora_A", "lora_B")
+            d = new[b].float() @ new[name].float() - old[b].float() @ old[name].float()
+            total += d.pow(2).sum().item()
+    return math.sqrt(total) * ALPHA / RANK
+
+
