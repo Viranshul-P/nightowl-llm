@@ -17,3 +17,21 @@ $env:AGI_MODEL="qwen3:4b-instruct"   # use another model
 ```
 
 Tests (no model needed): `python test_agi.py`
+
+## The learner (`mind.py`)
+
+A small model (Qwen3-1.7B + LoRA) that learns by changing its own weights. Awake, it reads documents and
+practices code puzzles it invents. Asleep, it turns what it experienced into training data, fine-tunes,
+quizzes itself on held-out questions and keeps the new weights only if it learned without forgetting.
+
+```powershell
+uv venv .venv; uv pip install -r requirements-mind.txt
+.venv\Scripts\python mind.py read examples\velmora.md
+.venv\Scripts\python mind.py study
+.venv\Scripts\python mind.py sleep
+.venv\Scripts\python mind.py chat
+```
+
+Other commands: `practice [n]`, `live`, `status`. Tests: `.venv\Scripts\python test_mind.py`
+
+Runtime state (weights, journals, lessons) is written to `mind_data/` and is not tracked.
